@@ -1,6 +1,6 @@
 # Dylan’s Production Notebook
 
-A personal reference library for broadcast, theater, and live production, bringing together practical knowledge from Harriton TV, HTC Theater, and beyond.
+A personal reference library for broadcast, theater, and live production.
 
 The notebook collects equipment references, manufacturer manuals, technical articles, annotated photos, and video resources in one searchable place.
 
