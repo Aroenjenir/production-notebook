@@ -8,6 +8,36 @@ let sections={all:'All resources',equipment:'Equipment',manual:'Manufacturer man
 let activePhoto='primary',workspacePage=null,newArticleBody=null;
 let siteConfig=null,categoryFilter='',fieldDraft={};
 let resourceLinks=[],records=[],editor=false,csrf=null,category='all',selected=null,query='',editing=null,placing=false,pinEdit=null,selectedPin=null,loading=true;
+let routesReady=false,routeError=false;
+function viewHash(){
+ if(selected){const resource=records.find(r=>r.id===selected);return resource?.slug?'#/r/'+encodeURIComponent(resource.slug):'#/resource/'+encodeURIComponent(selected)}
+ const path=category==='all'?'#/':'#/section/'+encodeURIComponent(category),params=[];
+ if(query)params.push('q='+encodeURIComponent(query));
+ if(categoryFilter)params.push('category='+encodeURIComponent(categoryFilter));
+ return path+(params.length?'?'+params.join('&'):'');
+}
+function syncURL(replace=false){
+ if(!routesReady||routeError||!window.history?.pushState)return;
+ const hash=viewHash();if(hash===(window.location.hash||'#/'))return;
+ window.history[replace?'replaceState':'pushState'](null,'',hash);
+}
+function applyURL(){
+ if(!routesReady)return;
+ if(!leaveWorkspace()){syncURL(true);return}
+ selected=null;category='all';query='';categoryFilter='';routeError=false;activePhoto='primary';placing=false;selectedPin=null;
+ try{
+  const url=new URL((window.location?.hash||'#/').slice(1)||'/', 'https://notebook.invalid');
+  const resource=url.pathname.match(/^\/resource\/([^/]+)\/?$/),section=url.pathname.match(/^\/section\/([^/]+)\/?$/);
+  const readable=url.pathname.match(/^\/r\/([^/]+)\/?$/);
+  if(readable){const slug=decodeURIComponent(readable[1]);selected=records.find(r=>r.slug===slug)?.id||null;if(!selected)routeError='resource'}
+  else if(resource)selected=decodeURIComponent(resource[1]);
+  else if(section){const id=decodeURIComponent(section[1]);if(id==='all'||Object.hasOwn(sections,id))category=id;else routeError=true}
+  else if(url.pathname!=='/')routeError=true;
+  if(!selected){query=url.searchParams.get('q')||'';const filter=url.searchParams.get('category')||'';if(siteConfig.categories.some(c=>c.id===filter))categoryFilter=filter}
+ }catch{routeError=true}
+ $('#search').value=query;render(true);window.scrollTo(0,0);
+}
+window.addEventListener('hashchange',applyURL);
 const sortChoices={'updated-desc':'Recently updated','updated-asc':'Least recently updated','date-desc':'Date: newest first','date-asc':'Date: oldest first','title-asc':'Title: A–Z','title-desc':'Title: Z–A','type-asc':'Type: A–Z','type-desc':'Type: Z–A'};
 let sortOrder='updated-desc',personalSort=null;
 try{const saved=localStorage.getItem('production-notebook-sort');if(Object.hasOwn(sortChoices,saved)){sortOrder=saved;personalSort=saved}}catch{}
@@ -40,7 +70,7 @@ async function refresh(){
  loading=false;updateModelSuggestions();render();HTLibrary.refreshed();
 }
 function leaveWorkspace(){if(workspacePage==='site'&&!HTCMS.canLeave())return false;if(['templates','notes'].includes(workspacePage)&&!HTTemplates.canLeave())return false;workspacePage=null;return true}
-function navigateWorkspace(page){if(page!==workspacePage&&!leaveWorkspace())return false;workspacePage=page;selected=null;category='settings';render();window.scrollTo(0,0);return true}
+function navigateWorkspace(page){if(page!==workspacePage&&!leaveWorkspace())return false;routeError=false;workspacePage=page;selected=null;category='settings';render();window.scrollTo(0,0);return true}
 function modelOptions(value,multiple){
  const seen=new Set(),models=[];
  for(const r of records)for(const raw of r.equipment||[]){const name=HTCMS.modelName(raw,siteConfig),key=HTCMS.modelKey(name,siteConfig);if(name&&!seen.has(key)){seen.add(key);models.push(name)}}
@@ -90,7 +120,7 @@ function list(){
  $('#content').innerHTML=`<div class="hero"><div><div class="eyebrow">${E(siteConfig.identity?.name||'Dylan’s Production Notebook')} / Knowledge base</div><h1>${query?'Find your next answer.':category==='all'?E(siteConfig.heading):E(sections[category]||types[category])}</h1><p class="muted">${E(siteConfig.description)}</p></div>${editor?'<button class="primary" id="add">＋ Add resource</button>':''}</div><div class="section-head"><h2>${query?'Results for “'+E(query)+'”':category==='all'?'Explore the library':E(sections[category]||types[category])}</h2><div class="row library-controls">${categoryOptions()}${sortOptions()}<span class="muted">${visible.length} resources</span></div></div><div class="grid">${visible.length?visible.map(card).join(''):`<div class="empty"><h3>No resources found.</h3><p class="muted">${published?'Try another search or category.':'Try another search, or sign in to add content.'}</p></div>`}</div>`;
 }
 function detail(){
- const r=records.find(r=>r.id===selected);if(!r){selected=null;list();return}
+ const r=records.find(r=>r.id===selected);if(!r){$('#content').innerHTML='<button id="back" class="back">← Back to library</button><h1>Resource not found</h1><p class="muted">This resource may have been removed or moved to Trash. Browse the library to find another reference.</p>';return}
  let body='';
  if(kind(r.type)==='video')body=`<div class="video" id="player"><div><h2>Ready when you are.</h2><p>Load the YouTube player to watch here.</p><button class="primary" id="loadVideo">▶ Load video</button></div></div><div class="row" style="margin:16px 0"><a class="secondary" href="${watchURL(r)}" target="_blank" rel="noopener">Watch on YouTube ↗</a><span class="muted">Starts at ${r.start||0}s</span></div><p class="muted" style="font-size:12px">If YouTube shows error 153, check that this page is opened at its server address and that browser privacy tools permit its referrer. Some owners also disable embedding. Use the YouTube link if playback is unavailable.</p><h2 style="margin:25px 0 12px">Crew notes</h2>${HTInline.markup(r,editor,bodyHTML(r))}`;
  else if(kind(r.type)==='image'&&r.file)body=photoStrip(r)+HTImages.markup(imageView(r),editor,placing,selectedPin)+`<div style="margin-top:20px">${HTInline.markup(r,editor,bodyHTML(r))}</div>`;
@@ -99,16 +129,17 @@ function detail(){
  $('#content').innerHTML=`<div class="row" style="justify-content:space-between;flex-wrap:wrap"><button id="back" class="back">← Back to library</button><button class="secondary" id="printResourceButton" title="Print the saved resource">Print / Save PDF</button></div><div class="hero"><div><div class="eyebrow">${E(types[r.type])}</div><h1>${E(r.title)}</h1><p class="muted">${E(r.summary)}</p></div>${editor?`<div>${['text','equipment'].includes(kind(r.type))?`<button class="secondary" data-save-template="${E(r.id)}">Save as template</button> `:''}<button class="secondary" data-history-open="${E(r.id)}">History</button> <button class="secondary" id="edit">Edit details</button> <button class="subtle danger" id="delete">Move to Trash</button></div>`:''}</div><div class="detail-grid"><section class="panel">${body}</section><section class="panel metadata">${kind(r.type)==='image'?`<h3>Image notes</h3>${(imageView(r).pins||[]).map((p,i)=>`<div data-annotation-note="${E(p.id)}" class="annotation ${selectedPin===p.id?'selected':''}"><strong>${i+1}. ${E(p.label)}</strong><div class="type">${E(p.equipment)}</div><p>${E(p.note)}</p>${editor?`<button class="subtle" data-edit-pin="${E(p.id)}">Edit</button><button class="subtle danger" data-delete-pin="${E(p.id)}">Remove</button>`:''}</div>`).join('')}`:'<h3>Reference details</h3>'}<dl><dt>Equipment models</dt><dd>${E(r.equipment.join(', ')||'Not assigned')}</dd>${(siteConfig.types.find(t=>t.id===r.type)?.fields||[]).map(f=>`<dt>${E(f.label)}</dt><dd>${E(r.custom?.[f.id]||"Not entered")}</dd>`).join('')}<dt>Categories</dt><dd>${(r.categories||[]).map(id=>E(siteConfig.categories.find(c=>c.id===id)?.label||id)).join(', ')||'None'}</dd><dt>Date</dt><dd>${r.resourceDate?`<time datetime="${E(r.resourceDate)}">${E(formatResourceDate(r.resourceDate))}</time>`:'Not recorded'}</dd><dt>Updated</dt><dd>${E(formatResourceDate(r.updated))}</dd><dt>Tags</dt><dd>${r.tags.map(t=>`<span class="tag">${E(t)}</span>`).join('')}</dd></dl><h3 style="margin-top:25px">Linked resources</h3>${HTLibrary.relatedMarkup(r.id,resourceLinks,records)||'<p class="muted">No direct connections yet.</p>'}${editor?`<button class="secondary" data-library-open="${E(r.id)}">Manage connections</button>`:''}<h3 style="margin-top:25px">Shared equipment models</h3>${related.map(o=>`<button class="related" data-open="${E(o.id)}">${E(o.title)}<small class="lm-resource-meta">${E(HTLibrary.resourceMeta(o,siteConfig,records))}</small></button>`).join('')||'<p class="muted">Use matching equipment models to connect resources.</p>'}</section></div>`;
 }
 function settings(){ $('#content').innerHTML=`<div class="eyebrow">${E(siteConfig.identity?.name||'Production Notebook')} / Workspace</div><h1>One library. One editor.</h1>${editor?'<p><button class="secondary" id="siteAdmin">Manage site →</button> <button class="secondary" id="libraryManager">Library Manager →</button> <button class="secondary" id="openTrash">Trash →</button> <button class="secondary" id="openTemplates">Article templates →</button> <button class="secondary" id="openNotes">Planning notes →</button></p>':''}<div class="settings"><section class="panel"><h2>Public reference, private editing</h2><p>Anyone who can reach this server can read the library and attachments. Only the configured editor account can save, delete or import content. There is no public signup.</p><p>Records and files live on this server, not in each visitor’s browser. Keep the server’s data directory on persistent storage.</p></section><section class="panel"><h2>Backups and migration</h2><p>Import the JSON export from the earlier prototype to move your content here. Import replaces the entire library, including attachments. Export a backup first.</p>${editor?'<div class="row"><a class="primary" href="/api/export" download>Export project</a><button id="import" class="secondary">Import project</button></div>':'<p>Sign in to access backup and import controls.</p>'}</section></div>`; }
-function render(){
+function render(replaceURL=false){
+ if(!loading){syncURL(replaceURL);const name=siteConfig.identity?.name||'Dylan’s Production Notebook',resource=records.find(r=>r.id===selected);document.title=resource?resource.title+' — '+name:name}
  $('#account').hidden=published;
  $('#account').textContent=editor?'Sign out':'Editor sign in';
  $('#nav').innerHTML=Object.entries(sections).map(([id,name])=>`<button data-category="${id}" class="${!selected&&category===id?'active':''}"><span>${E(name)}</span><small>${id==='settings'?'↗':id==='all'?records.length:records.filter(r=>r.type===id).length}</small></button>`).join('');
  if(!editor)workspacePage=null;
  $('#content').hidden=!!workspacePage;$('#cmsPage').hidden=workspacePage!=='site';$('#libraryPage').hidden=workspacePage!=='library';$('#trashPage').hidden=workspacePage!=='trash';HTTrash.mount();HTTemplates.mount(['templates','notes'].includes(workspacePage));
  if(workspacePage){$('#content').innerHTML='';if(['templates','notes'].includes(workspacePage))HTInline.mount();HTPrint.mount();HTHistory.mount();return}
- if(loading)return;if(selected)detail();else if(category==='settings')settings();else list();HTImages.mount();HTInline.mount();HTPrint.mount();HTHistory.mount();HTSheets.mount();HTDocs.mount();
+ if(loading)return;if(routeError)$('#content').innerHTML='<button id="back" class="back">← Back to library</button><h1>'+ (routeError==='resource'?'Resource not found':'Page not found') +'</h1><p class="muted">This notebook link is not available. Browse the library to find a reference.</p>';else if(selected)detail();else if(category==='settings')settings();else list();HTImages.mount();HTInline.mount();HTPrint.mount();HTHistory.mount();HTSheets.mount();HTDocs.mount();
 }
-function open(id){if(!leaveWorkspace())return;activePhoto='primary';selected=id;placing=false;selectedPin=null;render();window.scrollTo(0,0)}
+function open(id){if(!leaveWorkspace())return;routeError=false;activePhoto='primary';selected=id;placing=false;selectedPin=null;render();window.scrollTo(0,0)}
 function typeFields(){
  $('#articleTemplateField').hidden=editing!==null||!['text','equipment'].includes(kind($('#type').value));const video=kind($('#type').value)==='video';$('#videoFields').hidden=!video;$('#fileLabel').hidden=video;$('#resourceForm').elements.youtube.required=video;
  for(const el of document.querySelectorAll('[data-custom]'))fieldDraft[el.dataset.custom]=el.value;
@@ -148,12 +179,12 @@ $('#pinForm').onsubmit=async event=>{
  try{const r=structuredClone(records.find(r=>r.id===selected)),f=event.target,target=photoTarget(r,pinEdit.photoId);target.pins=target.pins||[];const old=target.pins.find(p=>p.id===pinEdit.id),pin={id:old?.id||uid(),x:old?.x??pinEdit.point.x,y:old?.y??pinEdit.point.y,label:f.elements.label.value,equipment:f.elements.equipment.value.trim(),note:f.elements.note.value};target.pins=HTCMS.placeAnnotation(target.pins,pin,Number(f.elements.number.value));await saveRecord(r);$('#pinDialog').close();placing=false;selectedPin=pin.id;render()}
  catch(error){toast(error.message)}finally{b.disabled=false}
 };
-$('#search').oninput=e=>{if(!leaveWorkspace()){e.target.value=query;return}query=e.target.value;selected=null;if(category==='settings')category='all';render()};
+$('#search').oninput=e=>{if(!leaveWorkspace()){e.target.value=query;return}routeError=false;const wasResource=!!selected;query=e.target.value;selected=null;if(category==='settings')category='all';render(!wasResource)};
 $('#account').onclick=async()=>{if(!editor){$('#loginError').textContent='';$('#loginDialog').showModal();return}if(!leaveWorkspace())return;try{await api('/api/logout',{});editor=false;csrf=null;placing=false;render();toast('Signed out.')}catch(error){toast(error.message)}};
 document.addEventListener('click',async event=>{
  try{
  const close=event.target.closest('[data-close]');if(close){$('#'+close.dataset.close).close();return}
- const nav=event.target.closest('[data-category]');if(nav){if(!leaveWorkspace())return;category=nav.dataset.category;categoryFilter='';selected=null;query='';$('#search').value='';render();return}
+ const nav=event.target.closest('[data-category]');if(nav){if(!leaveWorkspace())return;routeError=false;category=nav.dataset.category;categoryFilter='';selected=null;query='';$('#search').value='';render();return}
  const resource=event.target.closest('[data-open]');if(resource){open(resource.dataset.open);return}
  const photo=event.target.closest('[data-photo]');if(photo){activePhoto=photo.dataset.photo;placing=false;selectedPin=null;render();return}
  const pin=event.target.closest('[data-pin]');if(pin){selectedPin=pin.dataset.pin;render();return}
@@ -167,7 +198,7 @@ document.addEventListener('click',async event=>{
  case 'removePhoto':if(editor&&activePhoto!=='primary'&&confirm('Permanently remove this photo and its annotations? Export a backup first if you need a copy.')){const r=structuredClone(records.find(r=>r.id===selected));r.photos=r.photos.filter(p=>p.id!==activePhoto);await saveRecord(r);activePhoto='primary';selectedPin=null;placing=false;render()}break;
  case 'add':if(editor)await editForm();break;
  case 'edit':if(editor)await editForm(selected);break;
- case 'back':selected=null;placing=false;render();break;
+ case 'back':routeError=false;selected=null;placing=false;render();break;
  case 'place':if(editor){placing=!placing;render()}break;
  case 'delete':if(editor&&confirm('Move this resource to Trash? You can restore it later.')){await api('/api/delete',{id:selected});selected=null;await refresh();toast('Moved to Trash. Restore it from Workspace → Trash.')}break;
  case 'import':if(editor)$('#importInput').click();break;
@@ -205,7 +236,7 @@ $('#importInput').onchange=async event=>{
  try{const file=event.target.files[0];if(!file)return;if(file.size>250*1024*1024)throw Error('Backup exceeds the 250 MB import limit.');const project=JSON.parse(await file.text());if(!confirm('Replace the entire library with this backup? Export a backup first.'))return;await api('/api/import',project);selected=null;await refresh();toast('Project imported.')}
  catch(error){toast(error.message)}finally{event.target.value=''}
 };
-async function init(){try{const session=await api('/api/session');editor=session.editor;csrf=session.csrf;await refresh()}catch(error){$('#content').innerHTML=published?'<div class="notice">Could not load the published library. Open this site through its website address or the local preview, then reload.</div>':'<div class="notice">Could not load the library. Confirm the server is running, then reload.</div>';toast(error.message)}}
+async function init(){try{const session=await api('/api/session');editor=session.editor;csrf=session.csrf;await refresh();routesReady=true;applyURL()}catch(error){$('#content').innerHTML=published?'<div class="notice">Could not load the published library. Open this site through its website address or the local preview, then reload.</div>':'<div class="notice">Could not load the library. Confirm the server is running, then reload.</div>';toast(error.message)}}
 HTDocs.init({resource:()=>records.find(r=>r.id===selected),api});
 HTSheets.init({resource:()=>records.find(r=>r.id===selected),api});
 HTTemplates.init({resources:()=>records,editor:()=>editor,navigate:navigateWorkspace,bodyHTML,api,refresh,render,toast});
